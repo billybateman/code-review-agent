@@ -55,6 +55,32 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           const snapshot = (await sendToTab(tabId, { type: 'EXTRACT_PAGE' })) as PageSnapshot;
           const settings = await getSettings();
           const plan = await analyzePageWithOpenRouter(snapshot, settings);
+
+          if (settings.multiPage) {
+            const prev = await chrome.storage.session.get(['accumulatedBugs', 'accumulatedReview']);
+            const priorBugs = (prev.accumulatedBugs as AgentPlan['bugs']) || [];
+            const seen = new Set(priorBugs.map((b) => b.id));
+            const mergedBugs = [
+              ...priorBugs,
+              ...plan.bugs.filter((b) => !seen.has(b.id)),
+            ];
+            const priorReview = (prev.accumulatedReview as string) || '';
+            const mergedReview = priorReview
+              ? `${priorReview}\n\n---\n\n## ${snapshot.title || snapshot.url}\n\n${plan.fullReviewMarkdown}`
+              : plan.fullReviewMarkdown;
+            plan.bugs = mergedBugs;
+            plan.fullReviewMarkdown = mergedReview;
+            await chrome.storage.session.set({
+              accumulatedBugs: mergedBugs,
+              accumulatedReview: mergedReview,
+            });
+          } else {
+            await chrome.storage.session.set({
+              accumulatedBugs: plan.bugs,
+              accumulatedReview: plan.fullReviewMarkdown,
+            });
+          }
+
           await chrome.storage.session.set({ lastPlan: plan, lastSnapshot: snapshot });
           sendResponse({ type: 'ANALYSIS_RESULT', payload: plan });
           await sendToTab(tabId, { type: 'ANALYSIS_RESULT', payload: plan }).catch(() => {});
