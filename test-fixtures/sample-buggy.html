@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Sample buggy project — Code Review Agent demo</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; }
+    pre { background: #1e1e2e; color: #cdd6f4; padding: 1rem; border-radius: 8px; overflow: auto; }
+    label { display: block; margin-top: 0.75rem; }
+    input, textarea, select { width: 100%; padding: 0.4rem; }
+    button { margin-top: 1rem; padding: 0.5rem 1rem; }
+  </style>
+</head>
+<body>
+  <h1>Payment helper (demo)</h1>
+  <p>Intentional bugs for the Code Review Agent to find.</p>
+
+  <h2>src/payments.js</h2>
+  <pre id="code-block" class="language-javascript"><code>function calculateTotal(items) {
+  let total = 0;
+  for (var i = 0; i &lt;= items.length; i++) {
+    total += items[i].price * items[i].qty;
+  }
+  return total;
+}
+
+function applyDiscount(total, code) {
+  if (code == "SAVE10") {
+    return total - total * 0.1;
+  }
+  // missing return for other codes
+}
+
+async function charge(userId, amount) {
+  const res = await fetch("/api/charge", {
+    method: "POST",
+    body: JSON.stringify({ userId, amount }),
+  });
+  // no status check
+  return res.json();
+}
+
+function getUser(users, id) {
+  return users.find((u) =&gt; u.id = id);
+}
+</code></pre>
+
+  <h2>File a bug</h2>
+  <form id="bug-form">
+    <label>Title <input name="title" id="bug-title" type="text" /></label>
+    <label>Severity
+      <select name="severity" id="bug-severity">
+        <option>low</option>
+        <option>medium</option>
+        <option>high</option>
+        <option>critical</option>
+      </select>
+    </label>
+    <label>Description <textarea name="description" id="bug-desc" rows="4"></textarea></label>
+    <button type="submit">Submit</button>
+  </form>
+
+  <p><a href="./sample-buggy-page2.html">Related file page 2</a></p>
+</body>
+</html>

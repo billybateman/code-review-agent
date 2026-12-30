@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Sample buggy project — page 2</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; }
+    pre { background: #1e1e2e; color: #cdd6f4; padding: 1rem; border-radius: 8px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>auth.js</h1>
+  <pre class="language-javascript"><code>function login(user, password) {
+  const q = "SELECT * FROM users WHERE name = '" + user + "' AND pass = '" + password + "'";
+  return db.query(q);
+}
+
+function isAdmin(role) {
+  if (role = "admin") return true;
+  return false;
+}
+</code></pre>
+  <p><a href="./sample-buggy.html">Back to payments</a></p>
+</body>
+</html>
