@@ -37,6 +37,14 @@ export class HandoverController {
     this.cb.onStateChange(state);
     if (state === 'running') {
       this.arm();
+    } else if (state === 'paused' || state === 'user_control') {
+      if (this.timer) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
+      if (state === 'paused') {
+        window.removeEventListener('mousemove', this.boundMove);
+      }
     } else if (state === 'stopped' || state === 'idle' || state === 'ready') {
       this.disarm();
     }
