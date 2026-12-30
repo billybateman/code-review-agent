@@ -8,6 +8,7 @@ const errorEl = $('error');
 const bugsEl = $('bugs');
 const reviewEl = $('review');
 const progressEl = $('progress');
+const crawlStatusEl = $('crawl-status');
 
 let currentPlan: AgentPlan | null = null;
 
@@ -35,6 +36,44 @@ function setProgress(text: string | null): void {
   progressEl.hidden = false;
   progressEl.textContent = text.length > 1500 ? '\u2026' + text.slice(-1500) : text;
   progressEl.scrollTop = progressEl.scrollHeight;
+}
+
+function setCrawlStatus(payload: {
+  active?: boolean;
+  page?: number;
+  maxPages?: number;
+  url?: string;
+  phase?: string;
+  bugs?: number;
+  reason?: string;
+  error?: string;
+} | null): void {
+  if (!crawlStatusEl) return;
+  if (!payload) {
+    crawlStatusEl.hidden = true;
+    crawlStatusEl.textContent = '';
+    return;
+  }
+  crawlStatusEl.hidden = false;
+  const phase = payload.phase || '';
+  const page = payload.page ?? 0;
+  const max = payload.maxPages ?? 0;
+  const shortUrl = payload.url ? payload.url.replace(/^https?:\/\//, '').slice(0, 48) : '';
+  if (phase === 'complete') {
+    crawlStatusEl.textContent = `Crawl complete (${page}/${max})${payload.reason ? ' \u2014 ' + payload.reason : ''}`;
+  } else if (phase === 'cancelled') {
+    crawlStatusEl.textContent = 'Crawl cancelled';
+  } else if (phase === 'error') {
+    crawlStatusEl.textContent = `Crawl error: ${payload.error || 'unknown'}`;
+  } else if (phase === 'navigating') {
+    crawlStatusEl.textContent = `Navigating to page ${page + 1}/${max}: ${shortUrl}`;
+  } else if (phase === 'analyzing' || phase === 'extracting') {
+    crawlStatusEl.textContent = `Crawl ${page}/${max} \u00b7 ${phase}${shortUrl ? ' \u00b7 ' + shortUrl : ''}`;
+  } else if (phase === 'page_done') {
+    crawlStatusEl.textContent = `Page ${page}/${max} done \u00b7 ${payload.bugs ?? 0} bugs total`;
+  } else {
+    crawlStatusEl.textContent = `Crawl ${page}/${max} \u00b7 ${phase}`;
+  }
 }
 
 function renderBugs(bugs: Bug[]): void {
@@ -74,6 +113,8 @@ function fillSettings(s: ExtensionSettings): void {
   ($('cps') as HTMLInputElement).value = String(s.typewriterCps ?? 28);
   ($('idle-ms') as HTMLInputElement).value = String(s.idleResumeMs ?? 1000);
   ($('multi-page') as HTMLInputElement).checked = !!s.multiPage;
+  const maxPages = $('max-pages') as HTMLInputElement | null;
+  if (maxPages) maxPages.value = String(s.multiPageMaxPages ?? 5);
 
   const select = $('model') as HTMLSelectElement;
   const values = Array.from(select.options).map((o) => o.value);
@@ -84,6 +125,7 @@ function fillSettings(s: ExtensionSettings): void {
 
 function readSettingsFromForm(): Partial<ExtensionSettings> {
   const custom = ($('model-custom') as HTMLInputElement).value.trim();
+  const maxPagesEl = $('max-pages') as HTMLInputElement | null;
   return {
     openrouterApiKey: ($('api-key') as HTMLInputElement).value.trim(),
     openrouterBaseUrl: ($('base-url') as HTMLInputElement).value.trim(),
@@ -91,6 +133,7 @@ function readSettingsFromForm(): Partial<ExtensionSettings> {
     typewriterCps: Number(($('cps') as HTMLInputElement).value) || 28,
     idleResumeMs: Number(($('idle-ms') as HTMLInputElement).value) || 1000,
     multiPage: ($('multi-page') as HTMLInputElement).checked,
+    multiPageMaxPages: Math.min(20, Math.max(1, Number(maxPagesEl?.value) || 5)),
   };
 }
 
@@ -117,6 +160,7 @@ $('btn-save').addEventListener('click', async () => {
 $('btn-analyze').addEventListener('click', async () => {
   setError(null);
   setProgress(null);
+  setCrawlStatus(null);
   setStatus('analyzing\u2026');
   reviewEl.textContent = '';
   const res = (await chrome.runtime.sendMessage({ type: 'ANALYZE' })) as ExtensionMessage;
@@ -149,6 +193,7 @@ $('btn-pause').addEventListener('click', async () => {
 $('btn-stop').addEventListener('click', async () => {
   await chrome.runtime.sendMessage({ type: 'STOP_AGENT' });
   setStatus('stopped');
+  setCrawlStatus({ phase: 'cancelled' });
 });
 
 $('btn-export').addEventListener('click', () => {
@@ -178,6 +223,19 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage) => {
     const p = message.payload as { text?: string; chars?: number };
     setStatus(`analyzing\u2026 ${p.chars ?? 0} chars`);
     if (p.text) setProgress(p.text);
+  }
+  if (message.type === 'CRAWL_STATUS' && message.payload) {
+    setCrawlStatus(message.payload as Parameters<typeof setCrawlStatus>[0]);
+    const p = message.payload as { phase?: string };
+    if (p.phase === 'navigating') setStatus('crawling');
+    if (p.phase === 'complete' || p.phase === 'cancelled') {
+      setStatus(p.phase === 'complete' ? 'ready' : 'stopped');
+    }
+  }
+  if (message.type === 'ANALYSIS_RESULT' && message.payload) {
+    currentPlan = message.payload as AgentPlan;
+    renderBugs(currentPlan.bugs || []);
+    reviewEl.textContent = currentPlan.fullReviewMarkdown || currentPlan.summary || '';
   }
 });
 
