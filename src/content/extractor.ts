@@ -22,24 +22,126 @@ function cssPath(el: Element): string {
   return parts.join(' > ');
 }
 
-function extractCodeSections(): CodeSection[] {
+/** Monaco: prefer .view-lines line nodes for ordered source text */
+function extractMonacoSections(): CodeSection[] {
   const sections: CodeSection[] = [];
-  const nodes = document.querySelectorAll(
-    'pre, code, [class*="monaco"], [class*="CodeMirror"], [class*="cm-content"], [class*="view-lines"], [data-testid*="code"], .monaco-editor'
-  );
+  const editors = document.querySelectorAll('.monaco-editor');
+  let i = 0;
+  editors.forEach((editor) => {
+    const linesRoot =
+      editor.querySelector('.view-lines') ||
+      editor.querySelector('.monaco-scrollable-element');
+    if (!linesRoot) return;
+
+    const lineEls = linesRoot.querySelectorAll('.view-line');
+    let text = '';
+    if (lineEls.length) {
+      text = Array.from(lineEls)
+        .map((ln) => (ln.textContent || '').replace(/\u00a0/g, ' '))
+        .join('\n');
+    } else {
+      text = (linesRoot.textContent || '').replace(/\u00a0/g, ' ');
+    }
+    text = text.trim();
+    if (text.length < 20) return;
+
+    const shell = editor.closest('[data-path], [data-uri], [data-testid]') as HTMLElement | null;
+    const path =
+      shell?.getAttribute('data-path') ||
+      shell?.getAttribute('data-uri') ||
+      document.querySelector('.breadcrumb, [class*="tab-label"], [class*="file-name"]')?.textContent?.trim() ||
+      undefined;
+
+    sections.push({
+      id: `monaco-${i++}`,
+      text: text.slice(0, 30000),
+      selector: cssPath(editor),
+      language: path?.match(/\.(\w+)$/)?.[1],
+      path: path || undefined,
+    });
+  });
+  return sections;
+}
+
+/** CodeMirror 5/6 */
+function extractCodeMirrorSections(): CodeSection[] {
+  const sections: CodeSection[] = [];
+  let i = 0;
+
+  document.querySelectorAll('.cm-editor, .cm-content').forEach((root) => {
+    if (root.classList.contains('cm-content') && root.closest('.cm-editor')) return;
+    const content = root.classList.contains('cm-content')
+      ? root
+      : root.querySelector('.cm-content');
+    if (!content) return;
+    const lines = content.querySelectorAll('.cm-line');
+    let text = '';
+    if (lines.length) {
+      text = Array.from(lines)
+        .map((ln) => (ln.textContent || '').replace(/\u00a0/g, ' '))
+        .join('\n');
+    } else {
+      text = (content.textContent || '').replace(/\u00a0/g, ' ');
+    }
+    text = text.trim();
+    if (text.length < 20) return;
+    sections.push({
+      id: `cm-${i++}`,
+      text: text.slice(0, 30000),
+      selector: cssPath(root),
+    });
+  });
+
+  document.querySelectorAll('.CodeMirror').forEach((root) => {
+    if (root.closest('.cm-editor')) return;
+    const lines = root.querySelectorAll('.CodeMirror-line');
+    let text = '';
+    if (lines.length) {
+      text = Array.from(lines)
+        .map((ln) => (ln.textContent || '').replace(/\u00a0/g, ' '))
+        .join('\n');
+    } else {
+      text = (root.textContent || '').replace(/\u00a0/g, ' ');
+    }
+    text = text.trim();
+    if (text.length < 20) return;
+    sections.push({
+      id: `cm5-${i++}`,
+      text: text.slice(0, 30000),
+      selector: cssPath(root),
+    });
+  });
+
+  return sections;
+}
+
+function extractPlainCodeSections(skipSelectors: Set<string>): CodeSection[] {
+  const sections: CodeSection[] = [];
+  const nodes = document.querySelectorAll('pre, code, [data-testid*="code"]');
   let i = 0;
   nodes.forEach((node) => {
+    if (node.closest('.monaco-editor, .cm-editor, .CodeMirror')) return;
     const text = (node.textContent || '').trim();
     if (text.length < 20) return;
     if (node.tagName === 'CODE' && node.closest('pre')) return;
+    const sel = cssPath(node);
+    if (skipSelectors.has(sel)) return;
     sections.push({
       id: `code-${i++}`,
       text: text.slice(0, 20000),
-      selector: cssPath(node),
+      selector: sel,
       language: node.getAttribute('data-language') || node.className.match(/language-(\w+)/)?.[1],
     });
   });
-  return sections.slice(0, 40);
+  return sections;
+}
+
+function extractCodeSections(): CodeSection[] {
+  const monaco = extractMonacoSections();
+  const cm = extractCodeMirrorSections();
+  const skip = new Set([...monaco, ...cm].map((s) => s.selector).filter(Boolean) as string[]);
+  const plain = extractPlainCodeSections(skip);
+  return [...monaco, ...cm, ...plain].slice(0, 40);
 }
 
 function extractForms(): FormField[] {
@@ -65,13 +167,14 @@ function extractForms(): FormField[] {
 
 function extractLinks(): PageSnapshot['links'] {
   return Array.from(document.querySelectorAll('a[href]'))
-    .slice(0, 60)
+    .slice(0, 80)
     .map((a) => {
       const href = (a as HTMLAnchorElement).href;
       const text = (a.textContent || '').trim().slice(0, 120);
       const isCodeLike =
-        /\.(js|ts|tsx|jsx|py|go|rs|java|c|cpp|h|cs|rb|php|swift|kt)(\?|$)/i.test(href) ||
-        /\/(blob|src|source|tree)\//i.test(href);
+        /\.(js|ts|tsx|jsx|py|go|rs|java|c|cpp|h|cs|rb|php|swift|kt|vue|svelte)(\?|$)/i.test(href) ||
+        /\/(blob|src|source|tree|raw)\//i.test(href) ||
+        /\.(ts|tsx|js|jsx|py|go|rs|java)\b/i.test(text);
       return { href, text, isCodeLike };
     });
 }
