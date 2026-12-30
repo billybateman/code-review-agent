@@ -35,8 +35,50 @@ async function getActiveTabId(): Promise<number | undefined> {
   return tab?.id;
 }
 
+function isRestrictedUrl(url: string | undefined): boolean {
+  if (!url) return true;
+  return (
+    url.startsWith('chrome://') ||
+    url.startsWith('chrome-extension://') ||
+    url.startsWith('edge://') ||
+    url.startsWith('about:') ||
+    url.startsWith('devtools://') ||
+    url.startsWith('https://chrome.google.com/webstore') ||
+    url.startsWith('https://chromewebstore.google.com')
+  );
+}
+
+/** Inject content scripts listed in the manifest (tabs open before install/reload). */
+async function injectContentScripts(tabId: number): Promise<void> {
+  const manifest = chrome.runtime.getManifest();
+  const files = manifest.content_scripts?.flatMap((cs) => cs.js || []) ?? [];
+  if (!files.length) {
+    throw new Error('No content scripts listed in manifest');
+  }
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files,
+  });
+}
+
 async function sendToTab(tabId: number, message: ExtensionMessage): Promise<unknown> {
-  return chrome.tabs.sendMessage(tabId, message);
+  try {
+    return await chrome.tabs.sendMessage(tabId, message);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/Receiving end does not exist|Could not establish connection/i.test(msg)) {
+      const tab = await chrome.tabs.get(tabId);
+      if (isRestrictedUrl(tab.url)) {
+        throw new Error(
+          `Cannot run on this page (${tab.url}). Open a normal http(s) page or your workspace, then try again.`
+        );
+      }
+      await injectContentScripts(tabId);
+      await new Promise((r) => setTimeout(r, 150));
+      return await chrome.tabs.sendMessage(tabId, message);
+    }
+    throw err;
+  }
 }
 
 function broadcast(msg: ExtensionMessage): void {
