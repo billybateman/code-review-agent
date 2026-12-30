@@ -24,7 +24,9 @@ function cssPath(el: Element): string {
 
 function extractCodeSections(): CodeSection[] {
   const sections: CodeSection[] = [];
-  const nodes = document.querySelectorAll('pre, code, [class*="monaco"], [class*="CodeMirror"], [data-testid*="code"]');
+  const nodes = document.querySelectorAll(
+    'pre, code, [class*="monaco"], [class*="CodeMirror"], [class*="cm-content"], [class*="view-lines"], [data-testid*="code"], .monaco-editor'
+  );
   let i = 0;
   nodes.forEach((node) => {
     const text = (node.textContent || '').trim();
@@ -67,15 +69,15 @@ function extractLinks(): PageSnapshot['links'] {
     .map((a) => {
       const href = (a as HTMLAnchorElement).href;
       const text = (a.textContent || '').trim().slice(0, 120);
-      const isCodeLike = /\.(js|ts|tsx|jsx|py|go|rs|java|c|cpp|h|cs|rb|php|swift|kt)(\?|$)/i.test(href) ||
+      const isCodeLike =
+        /\.(js|ts|tsx|jsx|py|go|rs|java|c|cpp|h|cs|rb|php|swift|kt)(\?|$)/i.test(href) ||
         /\/(blob|src|source|tree)\//i.test(href);
       return { href, text, isCodeLike };
     });
 }
 
 function mainText(): string {
-  const main =
-    document.querySelector('main, article, [role="main"]') || document.body;
+  const main = document.querySelector('main, article, [role="main"]') || document.body;
   const clone = main.cloneNode(true) as HTMLElement;
   clone.querySelectorAll('script, style, nav, footer, aside').forEach((n) => n.remove());
   return (clone.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 20000);
