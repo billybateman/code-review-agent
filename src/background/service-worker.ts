@@ -66,6 +66,19 @@ function mergePlans(
   };
 }
 
+async function extractWithRetry(tabId: number, attempts = 5): Promise<PageSnapshot> {
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return (await sendToTab(tabId, { type: 'EXTRACT_PAGE' })) as PageSnapshot;
+    } catch (err) {
+      lastErr = err;
+      await new Promise((r) => setTimeout(r, 400 + i * 300));
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Failed to extract page after navigation');
+}
+
 async function analyzeTab(tabId: number, opts: { startCrawl: boolean }): Promise<AgentPlan> {
   const settings = await getSettings();
   let crawl = await loadCrawlState();
@@ -101,13 +114,7 @@ async function analyzeTab(tabId: number, opts: { startCrawl: boolean }): Promise
     },
   });
 
-  let snapshot: PageSnapshot;
-  try {
-    snapshot = (await sendToTab(tabId, { type: 'EXTRACT_PAGE' })) as PageSnapshot;
-  } catch {
-    await new Promise((r) => setTimeout(r, 700));
-    snapshot = (await sendToTab(tabId, { type: 'EXTRACT_PAGE' })) as PageSnapshot;
-  }
+  const snapshot = await extractWithRetry(tabId);
 
   const pageUrl = normalizeUrl(snapshot.url || crawl.lastUrl);
   const visited = [...crawl.visited];
