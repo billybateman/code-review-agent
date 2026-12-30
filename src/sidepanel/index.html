@@ -9,7 +9,7 @@
   <body>
     <header>
       <h1>Code Review Agent</h1>
-      <p class="sub">OpenRouter · page analysis · controlled actions</p>
+      <p class="sub">OpenRouter \u00b7 page analysis \u00b7 controlled actions</p>
     </header>
 
     <section class="card">
@@ -25,6 +25,7 @@
       </div>
       <p id="error" class="error" hidden></p>
       <pre id="progress" class="progress" hidden></pre>
+      <p id="crawl-status" class="crawl-status" hidden></p>
     </section>
 
     <section class="card">
@@ -42,7 +43,7 @@
       <h2>Settings</h2>
       <label>
         OpenRouter API key
-        <input id="api-key" type="password" placeholder="sk-or-v1-…" autocomplete="off" />
+        <input id="api-key" type="password" placeholder="sk-or-v1-\u2026" autocomplete="off" />
       </label>
       <label>
         Base URL
@@ -73,7 +74,11 @@
       </label>
       <label class="checkbox">
         <input id="multi-page" type="checkbox" />
-        Multi-page (follow code-like links)
+        Multi-page auto-crawl (follow code-like links)
+      </label>
+      <label>
+        Max pages to crawl
+        <input id="max-pages" type="number" min="1" max="20" />
       </label>
       <button id="btn-save" class="primary">Save settings</button>
     </section>
