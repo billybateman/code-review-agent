@@ -112,20 +112,31 @@ function markBugNear(el: Element | null, bug: Bug | undefined): void {
   document.documentElement.appendChild(badge);
 }
 
+export type RunActionsOptions = {
+  typewriterCps: number;
+  shouldContinue: () => boolean;
+  onProgress?: (nextIndex: number) => void;
+  startIndex?: number;
+};
+
+/** Run from startIndex; returns next index (length when done). */
 export async function runActions(
   plan: AgentPlan,
-  options: {
-    typewriterCps: number;
-    shouldContinue: () => boolean;
-  }
-): Promise<void> {
+  options: RunActionsOptions
+): Promise<number> {
   ensureStyles();
   const bugMap = new Map(plan.bugs.map((b) => [b.id, b]));
+  let i = Math.max(0, options.startIndex ?? 0);
 
-  for (const action of plan.actions) {
-    if (!options.shouldContinue()) break;
-    await executeOne(action, bugMap, options.typewriterCps);
+  while (i < plan.actions.length) {
+    if (!options.shouldContinue()) {
+      return i;
+    }
+    await executeOne(plan.actions[i], bugMap, options.typewriterCps);
+    i += 1;
+    options.onProgress?.(i);
   }
+  return i;
 }
 
 async function executeOne(
@@ -176,6 +187,11 @@ async function executeOne(
     }
     case 'navigate':
       if (action.url) {
+        try {
+          sessionStorage.setItem('cra_navigating', '1');
+        } catch {
+          /* ignore */
+        }
         location.href = action.url;
       }
       break;
