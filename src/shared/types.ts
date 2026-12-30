@@ -109,6 +109,7 @@ export type MessageType =
   | 'ANALYZE'
   | 'ANALYSIS_RESULT'
   | 'ANALYSIS_ERROR'
+  | 'ANALYSIS_PROGRESS'
   | 'START_AGENT'
   | 'PAUSE_AGENT'
   | 'RESUME_AGENT'
