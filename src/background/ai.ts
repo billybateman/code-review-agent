@@ -8,6 +8,7 @@ Rules:
 - Write a humanized full review: natural, constructive, senior-reviewer tone. Explain impact and a clear fix.
 - Prepare ordered UI actions the browser agent can run: scrollTo, highlight, markBug, type, click, fill, wait, navigate, search.
 - When forms exist for documenting bugs, propose fill/type actions with realistic values.
+- When the snapshot includes isCodeLike links and multi-page review is useful, include a navigate action to the most relevant next source file (same project). Prefer relative/same-origin links.
 - Return ONLY valid JSON matching this schema (no markdown outside JSON):
 {
   "summary": "short overview",
@@ -51,9 +52,12 @@ function extractJson(text: string): unknown {
   }
 }
 
+export type ProgressCallback = (partialText: string) => void;
+
 export async function analyzePageWithOpenRouter(
   snapshot: PageSnapshot,
-  settings: ExtensionSettings
+  settings: ExtensionSettings,
+  onProgress?: ProgressCallback
 ): Promise<AgentPlan> {
   if (!settings.openrouterApiKey) {
     throw new Error('OpenRouter API key is not set. Add it in the side panel.');
@@ -81,6 +85,20 @@ export async function analyzePageWithOpenRouter(
     2
   );
 
+  const body = {
+    model,
+    temperature: settings.temperature ?? 0.2,
+    max_tokens: settings.maxTokens ?? 8192,
+    stream: true,
+    messages: [
+      { role: 'system', content: SYSTEM_PROMPT },
+      {
+        role: 'user',
+        content: `Review this page snapshot and return the JSON plan only.\n\n${userContent}`,
+      },
+    ],
+  };
+
   const res = await fetch(`${base}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -89,34 +107,58 @@ export async function analyzePageWithOpenRouter(
       'HTTP-Referer': 'https://github.com/billybateman/code-review-agent',
       'X-Title': 'Code Review Agent',
     },
-    body: JSON.stringify({
-      model,
-      temperature: settings.temperature ?? 0.2,
-      max_tokens: settings.maxTokens ?? 8192,
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        {
-          role: 'user',
-          content: `Review this page snapshot and return the JSON plan only.\n\n${userContent}`,
-        },
-      ],
-    }),
+    body: JSON.stringify(body),
   });
 
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`OpenRouter error ${res.status}: ${body.slice(0, 400)}`);
+    const errBody = await res.text().catch(() => '');
+    throw new Error(`OpenRouter error ${res.status}: ${errBody.slice(0, 400)}`);
   }
 
-  const data = (await res.json()) as {
-    choices?: { message?: { content?: string } }[];
-  };
-  const content = data.choices?.[0]?.message?.content;
-  if (!content) {
+  const reader = res.body?.getReader();
+  if (!reader) {
+    throw new Error('No response body from OpenRouter');
+  }
+
+  const decoder = new TextDecoder();
+  let full = '';
+  let buffer = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      const data = trimmed.slice(5).trim();
+      if (data === '[DONE]') continue;
+      try {
+        const json = JSON.parse(data) as {
+          choices?: { delta?: { content?: string }; message?: { content?: string } }[];
+        };
+        const delta =
+          json.choices?.[0]?.delta?.content ??
+          json.choices?.[0]?.message?.content ??
+          '';
+        if (delta) {
+          full += delta;
+          onProgress?.(full);
+        }
+      } catch {
+        // skip malformed SSE chunks
+      }
+    }
+  }
+
+  if (!full.trim()) {
     throw new Error('Empty response from OpenRouter');
   }
 
-  const parsed = extractJson(content) as AgentPlan;
+  const parsed = extractJson(full) as AgentPlan;
   if (!parsed.bugs || !parsed.actions || !parsed.fullReviewMarkdown) {
     throw new Error('Plan JSON missing required fields (bugs, actions, fullReviewMarkdown)');
   }
