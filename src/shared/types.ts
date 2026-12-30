@@ -7,7 +7,8 @@ export type AgentState =
   | 'running'
   | 'user_control'
   | 'paused'
-  | 'stopped';
+  | 'stopped'
+  | 'crawling';
 
 export type BugSeverity = 'critical' | 'high' | 'medium' | 'low';
 
@@ -87,6 +88,8 @@ export interface ExtensionSettings {
   typewriterCps: number;
   idleResumeMs: number;
   multiPage: boolean;
+  /** Max pages to visit in an auto-crawl (including the first). Default 5. */
+  multiPageMaxPages: number;
 }
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -100,6 +103,30 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   typewriterCps: 28,
   idleResumeMs: 1000,
   multiPage: false,
+  multiPageMaxPages: 5,
+};
+
+/** Crawl session state (chrome.storage.session) */
+export interface CrawlState {
+  active: boolean;
+  tabId: number | null;
+  visited: string[];
+  pagesAnalyzed: number;
+  maxPages: number;
+  origin: string;
+  lastUrl: string;
+  cancelled: boolean;
+}
+
+export const EMPTY_CRAWL: CrawlState = {
+  active: false,
+  tabId: null,
+  visited: [],
+  pagesAnalyzed: 0,
+  maxPages: 5,
+  origin: '',
+  lastUrl: '',
+  cancelled: false,
 };
 
 /** Message protocol */
@@ -110,6 +137,7 @@ export type MessageType =
   | 'ANALYSIS_RESULT'
   | 'ANALYSIS_ERROR'
   | 'ANALYSIS_PROGRESS'
+  | 'CRAWL_STATUS'
   | 'START_AGENT'
   | 'PAUSE_AGENT'
   | 'RESUME_AGENT'
