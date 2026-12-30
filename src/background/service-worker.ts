@@ -1,5 +1,12 @@
 import { analyzePageWithOpenRouter } from './ai';
 import {
+  loadCrawlState,
+  normalizeUrl,
+  pickNextCrawlUrl,
+  saveCrawlState,
+  waitForTabComplete,
+} from './crawl';
+import {
   DEFAULT_SETTINGS,
   type AgentPlan,
   type ExtensionMessage,
@@ -32,6 +39,231 @@ async function sendToTab(tabId: number, message: ExtensionMessage): Promise<unkn
   return chrome.tabs.sendMessage(tabId, message);
 }
 
+function broadcast(msg: ExtensionMessage): void {
+  chrome.runtime.sendMessage(msg).catch(() => {});
+}
+
+function mergePlans(
+  priorBugs: AgentPlan['bugs'],
+  priorReview: string,
+  plan: AgentPlan,
+  snapshot: PageSnapshot
+): AgentPlan {
+  const seen = new Set(priorBugs.map((b) => b.id));
+  const soft = new Set(priorBugs.map((b) => `${b.title}::${b.location}`));
+  const mergedBugs = [
+    ...priorBugs,
+    ...plan.bugs.filter((b) => !seen.has(b.id) && !soft.has(`${b.title}::${b.location}`)),
+  ];
+  const pageHeader = `## ${snapshot.title || snapshot.url}`;
+  const mergedReview = priorReview
+    ? `${priorReview}\n\n---\n\n${pageHeader}\n\n${plan.fullReviewMarkdown}`
+    : `${pageHeader}\n\n${plan.fullReviewMarkdown}`;
+  return {
+    ...plan,
+    bugs: mergedBugs,
+    fullReviewMarkdown: mergedReview,
+  };
+}
+
+async function analyzeTab(tabId: number, opts: { startCrawl: boolean }): Promise<AgentPlan> {
+  const settings = await getSettings();
+  let crawl = await loadCrawlState();
+
+  if (opts.startCrawl) {
+    const tab = await chrome.tabs.get(tabId);
+    const startUrl = normalizeUrl(tab.url || '');
+    crawl = await saveCrawlState({
+      active: !!settings.multiPage,
+      tabId,
+      visited: [],
+      pagesAnalyzed: 0,
+      maxPages: Math.max(1, settings.multiPageMaxPages || 5),
+      origin: startUrl ? new URL(startUrl).origin : '',
+      lastUrl: startUrl,
+      cancelled: false,
+    });
+    await chrome.storage.session.remove(['accumulatedBugs', 'accumulatedReview']);
+  }
+
+  if (crawl.cancelled) {
+    throw new Error('Crawl cancelled');
+  }
+
+  broadcast({
+    type: 'CRAWL_STATUS',
+    payload: {
+      active: crawl.active,
+      page: crawl.pagesAnalyzed + 1,
+      maxPages: crawl.maxPages,
+      url: crawl.lastUrl,
+      phase: 'extracting',
+    },
+  });
+
+  let snapshot: PageSnapshot;
+  try {
+    snapshot = (await sendToTab(tabId, { type: 'EXTRACT_PAGE' })) as PageSnapshot;
+  } catch {
+    await new Promise((r) => setTimeout(r, 700));
+    snapshot = (await sendToTab(tabId, { type: 'EXTRACT_PAGE' })) as PageSnapshot;
+  }
+
+  const pageUrl = normalizeUrl(snapshot.url || crawl.lastUrl);
+  const visited = [...crawl.visited];
+  if (!visited.includes(pageUrl)) visited.push(pageUrl);
+
+  broadcast({
+    type: 'CRAWL_STATUS',
+    payload: {
+      active: crawl.active,
+      page: crawl.pagesAnalyzed + 1,
+      maxPages: crawl.maxPages,
+      url: pageUrl,
+      phase: 'analyzing',
+    },
+  });
+
+  const rawPlan = await analyzePageWithOpenRouter(snapshot, settings, (partial) => {
+    broadcast({
+      type: 'ANALYSIS_PROGRESS',
+      payload: { text: partial.slice(-2000), chars: partial.length },
+    });
+  });
+
+  const pageIdx = crawl.pagesAnalyzed + 1;
+  for (const b of rawPlan.bugs) {
+    if (!b.id.startsWith(`p${pageIdx}-`)) {
+      b.id = `p${pageIdx}-${b.id}`;
+    }
+    if (!b.location.includes(pageUrl) && snapshot.title) {
+      b.location = `${snapshot.title} \u00b7 ${b.location}`;
+    }
+  }
+  for (const d of rawPlan.bugDocuments || []) {
+    if (d.bugId && !d.bugId.startsWith(`p${pageIdx}-`)) {
+      d.bugId = `p${pageIdx}-${d.bugId}`;
+    }
+  }
+  for (const a of rawPlan.actions || []) {
+    if (a.bugId && !a.bugId.startsWith(`p${pageIdx}-`)) {
+      a.bugId = `p${pageIdx}-${a.bugId}`;
+    }
+  }
+
+  const prev = await chrome.storage.session.get(['accumulatedBugs', 'accumulatedReview']);
+  const priorBugs = (prev.accumulatedBugs as AgentPlan['bugs']) || [];
+  const priorReview = (prev.accumulatedReview as string) || '';
+
+  const plan =
+    settings.multiPage || priorBugs.length
+      ? mergePlans(priorBugs, priorReview, rawPlan, snapshot)
+      : rawPlan;
+
+  await chrome.storage.session.set({
+    accumulatedBugs: plan.bugs,
+    accumulatedReview: plan.fullReviewMarkdown,
+    lastPlan: plan,
+    lastSnapshot: snapshot,
+  });
+
+  const pagesAnalyzed = crawl.pagesAnalyzed + 1;
+  crawl = await saveCrawlState({
+    visited,
+    pagesAnalyzed,
+    lastUrl: pageUrl,
+    tabId,
+  });
+
+  broadcast({ type: 'ANALYSIS_RESULT', payload: plan });
+  await sendToTab(tabId, { type: 'ANALYSIS_RESULT', payload: plan }).catch(() => {});
+
+  broadcast({
+    type: 'CRAWL_STATUS',
+    payload: {
+      active: crawl.active,
+      page: pagesAnalyzed,
+      maxPages: crawl.maxPages,
+      url: pageUrl,
+      phase: 'page_done',
+      bugs: plan.bugs.length,
+    },
+  });
+
+  if (!settings.multiPage || !crawl.active || crawl.cancelled) {
+    if (crawl.active) await saveCrawlState({ active: false });
+    return plan;
+  }
+
+  if (pagesAnalyzed >= crawl.maxPages) {
+    await saveCrawlState({ active: false });
+    broadcast({
+      type: 'CRAWL_STATUS',
+      payload: {
+        active: false,
+        page: pagesAnalyzed,
+        maxPages: crawl.maxPages,
+        phase: 'complete',
+        reason: 'max_pages',
+      },
+    });
+    return plan;
+  }
+
+  const nextUrl = pickNextCrawlUrl(snapshot, rawPlan, visited, crawl.origin);
+  if (!nextUrl) {
+    await saveCrawlState({ active: false });
+    broadcast({
+      type: 'CRAWL_STATUS',
+      payload: {
+        active: false,
+        page: pagesAnalyzed,
+        maxPages: crawl.maxPages,
+        phase: 'complete',
+        reason: 'no_more_links',
+      },
+    });
+    return plan;
+  }
+
+  broadcast({
+    type: 'CRAWL_STATUS',
+    payload: {
+      active: true,
+      page: pagesAnalyzed,
+      maxPages: crawl.maxPages,
+      url: nextUrl,
+      phase: 'navigating',
+    },
+  });
+
+  try {
+    await chrome.tabs.update(tabId, { url: nextUrl });
+    await waitForTabComplete(tabId);
+    await new Promise((r) => setTimeout(r, 300));
+
+    crawl = await loadCrawlState();
+    if (crawl.cancelled) {
+      await saveCrawlState({ active: false });
+      broadcast({
+        type: 'CRAWL_STATUS',
+        payload: { active: false, phase: 'cancelled', page: pagesAnalyzed },
+      });
+      return plan;
+    }
+
+    return await analyzeTab(tabId, { startCrawl: false });
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    await saveCrawlState({ active: false });
+    broadcast({
+      type: 'CRAWL_STATUS',
+      payload: { active: false, phase: 'error', error },
+    });
+    return plan;
+  }
+}
+
 chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
   void (async () => {
     try {
@@ -51,46 +283,13 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
             sendResponse({ type: 'ANALYSIS_ERROR', error: 'No active tab' });
             break;
           }
-
-          const snapshot = (await sendToTab(tabId, { type: 'EXTRACT_PAGE' })) as PageSnapshot;
-          const settings = await getSettings();
-          const plan = await analyzePageWithOpenRouter(snapshot, settings, (partial) => {
-            chrome.runtime
-              .sendMessage({
-                type: 'ANALYSIS_PROGRESS',
-                payload: { text: partial.slice(-2000), chars: partial.length },
-              })
-              .catch(() => {});
-          });
-
-          if (settings.multiPage) {
-            const prev = await chrome.storage.session.get(['accumulatedBugs', 'accumulatedReview']);
-            const priorBugs = (prev.accumulatedBugs as AgentPlan['bugs']) || [];
-            const seen = new Set(priorBugs.map((b) => b.id));
-            const mergedBugs = [
-              ...priorBugs,
-              ...plan.bugs.filter((b) => !seen.has(b.id)),
-            ];
-            const priorReview = (prev.accumulatedReview as string) || '';
-            const mergedReview = priorReview
-              ? `${priorReview}\n\n---\n\n## ${snapshot.title || snapshot.url}\n\n${plan.fullReviewMarkdown}`
-              : plan.fullReviewMarkdown;
-            plan.bugs = mergedBugs;
-            plan.fullReviewMarkdown = mergedReview;
-            await chrome.storage.session.set({
-              accumulatedBugs: mergedBugs,
-              accumulatedReview: mergedReview,
-            });
-          } else {
-            await chrome.storage.session.set({
-              accumulatedBugs: plan.bugs,
-              accumulatedReview: plan.fullReviewMarkdown,
-            });
+          try {
+            const plan = await analyzeTab(tabId, { startCrawl: true });
+            sendResponse({ type: 'ANALYSIS_RESULT', payload: plan });
+          } catch (err) {
+            const error = err instanceof Error ? err.message : String(err);
+            sendResponse({ type: 'ANALYSIS_ERROR', error });
           }
-
-          await chrome.storage.session.set({ lastPlan: plan, lastSnapshot: snapshot });
-          sendResponse({ type: 'ANALYSIS_RESULT', payload: plan });
-          await sendToTab(tabId, { type: 'ANALYSIS_RESULT', payload: plan }).catch(() => {});
           break;
         }
         case 'START_AGENT': {
@@ -112,20 +311,26 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           break;
         }
         case 'PAUSE_AGENT':
-        case 'RESUME_AGENT':
-        case 'STOP_AGENT': {
+        case 'RESUME_AGENT': {
           const tabId = message.tabId ?? (await getActiveTabId());
-          if (tabId) {
-            await sendToTab(tabId, { type: message.type });
-          }
+          if (tabId) await sendToTab(tabId, { type: message.type });
           sendResponse({ type: 'STATUS', payload: { state: message.type } });
+          break;
+        }
+        case 'STOP_AGENT': {
+          await saveCrawlState({ cancelled: true, active: false });
+          const tabId = message.tabId ?? (await getActiveTabId());
+          if (tabId) await sendToTab(tabId, { type: 'STOP_AGENT' });
+          broadcast({
+            type: 'CRAWL_STATUS',
+            payload: { active: false, phase: 'cancelled' },
+          });
+          sendResponse({ type: 'STATUS', payload: { state: 'STOP_AGENT' } });
           break;
         }
         case 'FOCUS_BUG': {
           const tabId = message.tabId ?? (await getActiveTabId());
-          if (tabId) {
-            await sendToTab(tabId, message);
-          }
+          if (tabId) await sendToTab(tabId, message);
           sendResponse({ type: 'STATUS', payload: { ok: true } });
           break;
         }
