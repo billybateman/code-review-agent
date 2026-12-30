@@ -7,6 +7,7 @@ const statusEl = $('status');
 const errorEl = $('error');
 const bugsEl = $('bugs');
 const reviewEl = $('review');
+const progressEl = $('progress');
 
 let currentPlan: AgentPlan | null = null;
 
@@ -22,6 +23,18 @@ function setError(msg: string | null): void {
   }
   errorEl.hidden = false;
   errorEl.textContent = msg;
+}
+
+function setProgress(text: string | null): void {
+  if (!progressEl) return;
+  if (!text) {
+    progressEl.hidden = true;
+    progressEl.textContent = '';
+    return;
+  }
+  progressEl.hidden = false;
+  progressEl.textContent = text.length > 1500 ? '\u2026' + text.slice(-1500) : text;
+  progressEl.scrollTop = progressEl.scrollHeight;
 }
 
 function renderBugs(bugs: Bug[]): void {
@@ -103,8 +116,11 @@ $('btn-save').addEventListener('click', async () => {
 
 $('btn-analyze').addEventListener('click', async () => {
   setError(null);
+  setProgress(null);
   setStatus('analyzing\u2026');
+  reviewEl.textContent = '';
   const res = (await chrome.runtime.sendMessage({ type: 'ANALYZE' })) as ExtensionMessage;
+  setProgress(null);
   if (res?.type === 'ANALYSIS_ERROR' || res?.error) {
     setStatus('error');
     setError(res.error || 'Analysis failed');
@@ -157,6 +173,11 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage) => {
   if (message.type === 'AGENT_STATE' && message.payload) {
     const state = (message.payload as { state?: string }).state;
     if (state) setStatus(state);
+  }
+  if (message.type === 'ANALYSIS_PROGRESS' && message.payload) {
+    const p = message.payload as { text?: string; chars?: number };
+    setStatus(`analyzing\u2026 ${p.chars ?? 0} chars`);
+    if (p.text) setProgress(p.text);
   }
 });
 
