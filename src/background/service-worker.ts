@@ -54,7 +54,14 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
 
           const snapshot = (await sendToTab(tabId, { type: 'EXTRACT_PAGE' })) as PageSnapshot;
           const settings = await getSettings();
-          const plan = await analyzePageWithOpenRouter(snapshot, settings);
+          const plan = await analyzePageWithOpenRouter(snapshot, settings, (partial) => {
+            chrome.runtime
+              .sendMessage({
+                type: 'ANALYSIS_PROGRESS',
+                payload: { text: partial.slice(-2000), chars: partial.length },
+              })
+              .catch(() => {});
+          });
 
           if (settings.multiPage) {
             const prev = await chrome.storage.session.get(['accumulatedBugs', 'accumulatedReview']);
