@@ -1,0 +1,164 @@
+import type { AgentPlan, Bug, ExtensionMessage, ExtensionSettings } from '../shared/types';
+import { DEFAULT_SETTINGS } from '../shared/types';
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+const statusEl = $('status');
+const errorEl = $('error');
+const bugsEl = $('bugs');
+const reviewEl = $('review');
+
+let currentPlan: AgentPlan | null = null;
+
+function setStatus(text: string): void {
+  statusEl.textContent = text;
+}
+
+function setError(msg: string | null): void {
+  if (!msg) {
+    errorEl.hidden = true;
+    errorEl.textContent = '';
+    return;
+  }
+  errorEl.hidden = false;
+  errorEl.textContent = msg;
+}
+
+function renderBugs(bugs: Bug[]): void {
+  bugsEl.innerHTML = '';
+  if (!bugs.length) {
+    bugsEl.innerHTML = '<li style="opacity:0.6">No bugs yet \u2014 run Analyze</li>';
+    return;
+  }
+  for (const bug of bugs) {
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="sev ${bug.severity}">${bug.severity}</span><strong>${escapeHtml(
+      bug.title
+    )}</strong><div style="opacity:0.75;margin-top:4px">${escapeHtml(bug.location)}</div>`;
+    li.addEventListener('click', () => {
+      void chrome.runtime.sendMessage({
+        type: 'FOCUS_BUG',
+        payload: { bugId: bug.id },
+      } satisfies ExtensionMessage);
+    });
+    bugsEl.appendChild(li);
+  }
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&')
+    .replace(/</g, '<')
+    .replace(/>/g, '>')
+    .replace(/"/g, '"');
+}
+
+function fillSettings(s: ExtensionSettings): void {
+  ($('api-key') as HTMLInputElement).value = s.openrouterApiKey || '';
+  ($('base-url') as HTMLInputElement).value = s.openrouterBaseUrl || DEFAULT_SETTINGS.openrouterBaseUrl;
+  ($('model') as HTMLSelectElement).value = s.openrouterModel || DEFAULT_SETTINGS.openrouterModel;
+  ($('model-custom') as HTMLInputElement).value = '';
+  ($('cps') as HTMLInputElement).value = String(s.typewriterCps ?? 28);
+  ($('idle-ms') as HTMLInputElement).value = String(s.idleResumeMs ?? 1000);
+  ($('multi-page') as HTMLInputElement).checked = !!s.multiPage;
+
+  const select = $('model') as HTMLSelectElement;
+  const values = Array.from(select.options).map((o) => o.value);
+  if (s.openrouterModel && !values.includes(s.openrouterModel)) {
+    ($('model-custom') as HTMLInputElement).value = s.openrouterModel;
+  }
+}
+
+function readSettingsFromForm(): Partial<ExtensionSettings> {
+  const custom = ($('model-custom') as HTMLInputElement).value.trim();
+  return {
+    openrouterApiKey: ($('api-key') as HTMLInputElement).value.trim(),
+    openrouterBaseUrl: ($('base-url') as HTMLInputElement).value.trim(),
+    openrouterModel: custom || ($('model') as HTMLSelectElement).value,
+    typewriterCps: Number(($('cps') as HTMLInputElement).value) || 28,
+    idleResumeMs: Number(($('idle-ms') as HTMLInputElement).value) || 1000,
+    multiPage: ($('multi-page') as HTMLInputElement).checked,
+  };
+}
+
+async function loadSettings(): Promise<void> {
+  const res = (await chrome.runtime.sendMessage({ type: 'GET_SETTINGS' })) as ExtensionMessage;
+  if (res?.type === 'SETTINGS' && res.payload) {
+    fillSettings(res.payload as ExtensionSettings);
+  } else {
+    fillSettings(DEFAULT_SETTINGS);
+  }
+}
+
+$('btn-save').addEventListener('click', async () => {
+  setError(null);
+  const res = (await chrome.runtime.sendMessage({
+    type: 'SAVE_SETTINGS',
+    payload: readSettingsFromForm(),
+  })) as ExtensionMessage;
+  if (res?.type === 'SETTINGS') {
+    setStatus('settings saved');
+  }
+});
+
+$('btn-analyze').addEventListener('click', async () => {
+  setError(null);
+  setStatus('analyzing\u2026');
+  const res = (await chrome.runtime.sendMessage({ type: 'ANALYZE' })) as ExtensionMessage;
+  if (res?.type === 'ANALYSIS_ERROR' || res?.error) {
+    setStatus('error');
+    setError(res.error || 'Analysis failed');
+    return;
+  }
+  if (res?.type === 'ANALYSIS_RESULT' && res.payload) {
+    currentPlan = res.payload as AgentPlan;
+    setStatus('ready');
+    renderBugs(currentPlan.bugs || []);
+    reviewEl.textContent = currentPlan.fullReviewMarkdown || currentPlan.summary || '';
+  }
+});
+
+$('btn-start').addEventListener('click', async () => {
+  setError(null);
+  const res = (await chrome.runtime.sendMessage({ type: 'START_AGENT' })) as ExtensionMessage;
+  if (res?.error) setError(res.error);
+  else setStatus('running');
+});
+
+$('btn-pause').addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'PAUSE_AGENT' });
+  setStatus('paused');
+});
+
+$('btn-stop').addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'STOP_AGENT' });
+  setStatus('stopped');
+});
+
+$('btn-export').addEventListener('click', () => {
+  if (!currentPlan) return;
+  const bugsMd = (currentPlan.bugs || [])
+    .map(
+      (b) =>
+        `### [${b.severity}] ${b.title}\n\n**Location:** ${b.location}\n\n${b.description}\n\n**Suggestion:** ${b.suggestion}\n`
+    )
+    .join('\n');
+  const md = `# Code review\n\n${currentPlan.fullReviewMarkdown || ''}\n\n## Bugs\n\n${bugsMd}\n`;
+  const blob = new Blob([md], { type: 'text/markdown' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'code-review.md';
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+chrome.runtime.onMessage.addListener((message: ExtensionMessage) => {
+  if (message.type === 'AGENT_STATE' && message.payload) {
+    const state = (message.payload as { state?: string }).state;
+    if (state) setStatus(state);
+  }
+});
+
+void loadSettings();
+renderBugs([]);
