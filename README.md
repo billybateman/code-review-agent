@@ -11,20 +11,23 @@ Chrome **Manifest V3** extension: an AI agent that analyzes the current webpage 
 - Vanilla side panel UI
 - Content script: extract → plan → act + mouse handover
 
-## Features (v0.1)
+## Features (v0.1.1)
 
 - Extract code blocks, forms, links from the active page
 - OpenRouter chat completion → structured JSON plan (bugs, review, actions)
 - Side panel: Analyze / Start / Pause / Stop, bug list, export Markdown
 - Click page when plan is **ready** to start the agent
-- Mouse move → user control; idle **1s** (configurable) → agent resumes
+- Mouse move → user control; idle **1s** (configurable) → agent **resumes at the next action index** (does not restart the queue)
 - Escape or Stop → halt
 - Typewriter typing into inputs/textareas
 - Bug overlays on the page
+- **Multi-page** (optional setting): accumulate bugs and append reviews across Analyze runs
 
 ## Setup
 
 ```bash
+git clone https://github.com/billybateman/code-review-agent.git
+cd code-review-agent
 npm install
 npm run build
 ```
@@ -56,13 +59,19 @@ OPENROUTER_MODEL_CHEAP=meta-llama/llama-3.3-70b-instruct
 
 Open `test-fixtures/sample-buggy.html` in Chrome (or serve the folder). Click **Analyze page**, then click the page or **Start**.
 
+Try:
+
+- Move the mouse mid-run → control returns to you
+- Stay still ~1s → agent continues from the **next** action
+- Enable **Multi-page**, analyze page 1, open page 2, analyze again → bugs accumulate
+
 ## Development
 
 ```bash
-npm run dev
+npm run dev        # Vite + CRXJS HMR
+npm run typecheck  # tsc --noEmit
+npm run build      # production dist/
 ```
-
-CRXJS provides HMR for the side panel during development.
 
 ## Permissions
 
@@ -73,10 +82,10 @@ CRXJS provides HMR for the side panel during development.
 
 ## Roadmap
 
-- Streaming OpenRouter responses
-- Multi-page crawl with accumulated bugs
-- Better Monaco/CodeMirror adapters
-- Action queue index resume after mouse handover (finer-grained)
+- [ ] Streaming OpenRouter responses in the side panel
+- [ ] Auto-follow code-like links when multi-page is on
+- [ ] Better Monaco/CodeMirror adapters
+- [ ] Proper branded icons in `public/icons/`
 
 ## License
 
