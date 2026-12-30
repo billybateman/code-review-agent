@@ -113,3 +113,16 @@ input, select {
   font-size: 12px;
   margin: 0 0 8px;
 }
+
+.progress {
+  margin: 8px 0 0;
+  max-height: 100px;
+  overflow: auto;
+  background: #121218;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
