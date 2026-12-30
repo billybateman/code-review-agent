@@ -7,61 +7,76 @@ import { HandoverController } from './handover';
 let settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 let lastPlan: AgentPlan | null = null;
 let runToken = 0;
-let pendingActions: AgentPlan | null = null;
 let actionIndex = 0;
+let running = false;
 
 const handover = new HandoverController(settings.idleResumeMs, {
   onStateChange: (state) => {
-    if (state === 'running') setBanner('Agent reviewing… (move mouse to take control)');
-    else if (state === 'user_control') setBanner('You have control — idle 1s to resume agent');
-    else if (state === 'ready') setBanner('Plan ready — click page or press Start in side panel');
+    if (state === 'running') setBanner('Agent reviewing\u2026 (move mouse to take control)');
+    else if (state === 'user_control') setBanner('You have control \u2014 idle 1s to resume agent');
+    else if (state === 'ready') setBanner('Plan ready \u2014 click page or press Start in side panel');
     else if (state === 'stopped') setBanner('Agent stopped');
-    else if (state === 'analyzing') setBanner('Analyzing page…');
+    else if (state === 'paused') setBanner('Paused');
+    else if (state === 'analyzing') setBanner('Analyzing page\u2026');
     else setBanner(null);
 
     chrome.runtime.sendMessage({ type: 'AGENT_STATE', payload: { state } }).catch(() => {});
   },
   onResume: () => {
-    void resumeIfNeeded();
+    void continueFromIndex();
   },
 });
 
-async function resumeIfNeeded(): Promise<void> {
-  if (!pendingActions || !handover.shouldContinue()) return;
-  const token = ++runToken;
-  const remaining = {
-    ...pendingActions,
-    actions: pendingActions.actions.slice(actionIndex),
-  };
-  await runActions(remaining, {
-    typewriterCps: settings.typewriterCps,
-    shouldContinue: () => handover.shouldContinue() && token === runToken,
-  });
-  if (token === runToken && handover.getState() === 'running') {
+async function continueFromIndex(): Promise<void> {
+  if (!lastPlan || running) return;
+  if (handover.getState() !== 'running') {
+    if (handover.getState() === 'paused' || handover.getState() === 'user_control') {
+      handover.setState('running');
+    } else {
+      return;
+    }
+  }
+
+  if (actionIndex >= lastPlan.actions.length) {
     handover.setState('ready');
     setBanner('Review actions finished');
+    return;
+  }
+
+  running = true;
+  const token = runToken;
+  const plan = lastPlan;
+
+  try {
+    const next = await runActions(plan, {
+      typewriterCps: settings.typewriterCps,
+      startIndex: actionIndex,
+      shouldContinue: () => handover.shouldContinue() && token === runToken,
+      onProgress: (idx) => {
+        actionIndex = idx;
+      },
+    });
+    actionIndex = next;
+
+    if (token !== runToken) return;
+
+    if (actionIndex >= plan.actions.length) {
+      handover.setState('ready');
+      setBanner('Review actions finished');
+    }
+  } finally {
+    running = false;
   }
 }
 
-/** Run action queue; respects handover pause via shouldContinue. */
-async function executePlan(plan: AgentPlan): Promise<void> {
+async function executePlan(plan: AgentPlan, fromStart = true): Promise<void> {
   lastPlan = plan;
-  pendingActions = plan;
-  actionIndex = 0;
+  if (fromStart) actionIndex = 0;
   clearOverlays();
   handover.setIdleMs(settings.idleResumeMs);
   handover.setState('running');
-  const token = ++runToken;
-
-  await runActions(plan, {
-    typewriterCps: settings.typewriterCps,
-    shouldContinue: () => handover.shouldContinue() && token === runToken,
-  });
-
-  if (token === runToken && handover.getState() === 'running') {
-    handover.setState('ready');
-    setBanner('Review actions finished');
-  }
+  runToken += 1;
+  await continueFromIndex();
 }
 
 chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
@@ -73,6 +88,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
       }
       case 'ANALYSIS_RESULT': {
         lastPlan = message.payload as AgentPlan;
+        actionIndex = 0;
         handover.setState('ready');
         sendResponse({ ok: true });
         break;
@@ -84,7 +100,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           break;
         }
         sendResponse({ ok: true });
-        void executePlan(plan);
+        void executePlan(plan, true);
         break;
       }
       case 'PAUSE_AGENT': {
@@ -96,14 +112,19 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
         break;
       }
       case 'RESUME_AGENT': {
-        if (lastPlan && (handover.getState() === 'paused' || handover.getState() === 'user_control')) {
-          void executePlan(lastPlan);
+        if (
+          lastPlan &&
+          (handover.getState() === 'paused' || handover.getState() === 'user_control')
+        ) {
+          handover.setState('running');
+          void continueFromIndex();
         }
         sendResponse({ ok: true });
         break;
       }
       case 'STOP_AGENT': {
-        runToken++;
+        runToken += 1;
+        actionIndex = 0;
         handover.setState('stopped');
         clearOverlays();
         setBanner(null);
@@ -128,7 +149,7 @@ document.addEventListener(
   (e) => {
     if (handover.getState() !== 'ready' || !lastPlan) return;
     if ((e.target as HTMLElement)?.id === 'cra-banner') return;
-    void executePlan(lastPlan);
+    void executePlan(lastPlan, true);
   },
   true
 );
