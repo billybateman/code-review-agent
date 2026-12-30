@@ -1,0 +1,39 @@
+import { defineManifest } from '@crxjs/vite-plugin';
+
+export default defineManifest({
+  manifest_version: 3,
+  name: 'Code Review Agent',
+  version: '0.1.0',
+  description:
+    'AI agent that analyzes the current page for code bugs, prepares humanized reviews, and can take controlled page actions.',
+  icons: {
+    '16': 'public/icons/icon16.png',
+    '48': 'public/icons/icon48.png',
+    '128': 'public/icons/icon128.png',
+  },
+  action: {
+    default_title: 'Code Review Agent',
+    default_icon: {
+      '16': 'public/icons/icon16.png',
+      '48': 'public/icons/icon48.png',
+      '128': 'public/icons/icon128.png',
+    },
+  },
+  side_panel: {
+    default_path: 'src/sidepanel/index.html',
+  },
+  background: {
+    service_worker: 'src/background/service-worker.ts',
+    type: 'module',
+  },
+  permissions: ['storage', 'activeTab', 'scripting', 'sidePanel'],
+  optional_host_permissions: ['http://*/*', 'https://*/*'],
+  content_scripts: [
+    {
+      matches: ['http://*/*', 'https://*/*', 'file://*/*'],
+      js: ['src/content/content.ts'],
+      run_at: 'document_idle',
+    },
+  ],
+  host_permissions: [],
+});
