@@ -1,8 +1,8 @@
 {
   "name": "code-review-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Chrome MV3 extension — AI code review agent with OpenRouter backend",
+  "description": "Chrome MV3 extension \u2014 AI code review agent with OpenRouter backend",
   "type": "module",
   "scripts": {
     "dev": "vite",
